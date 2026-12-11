@@ -338,8 +338,21 @@ const net={
  members:[], // [{clientId,name,teamId}]
  remotes:{}, // clientId -> {clientId,name,teamId,pos,targetPos,hp,max,dead,hit}
  syncTimer:0,
- botSyncTimer:0
+ botSyncTimer:0,
+ blockSyncTimer:0
 };
+
+function sendWorldSnapshot(){
+ if(!net.enabled||!net.connected||!net.isHost||!faces.length)return;
+ sendNet({
+  type:'WORLD_SNAPSHOT',
+  rules:{win:cfg.win,hp:cfg.hp,dmg:cfg.dmg,blocks:cfg.blocks},
+  win:cfg.win,
+  owners:faces.map(f=>f.o),
+  blocks:blocks.map(b=>({id:b.id,x:b.pos.x,y:b.pos.y,z:b.pos.z,hp:b.hp,max:b.max})),
+  bots:bots.map(b=>({team:b.team,x:b.pos.x,y:b.pos.y,z:b.pos.z,dx:b.dir.x,dy:b.dir.y,dz:b.dir.z,hp:b.hp,max:b.max,hit:b.hit||0}))
+ });
+}
 
 function setNetStatus(msg){
  const el=document.getElementById('netStatus');
@@ -411,6 +424,7 @@ function connectRenderRoom(){
     preferredTeamId:p.team,
     rules:net.roomRules
    }));
+   sendNet({type:'REQUEST_SNAPSHOT'});
    setNetStatus(`部屋「${net.baseRoomId}」(条件: ${cfg.win}%/HP${cfg.hp}/銃${cfg.dmg}/ブロック${cfg.blocks}) に参加しました！`);
    toast(`条件一致部屋 [${net.baseRoomId}] に接続！`);
   };
@@ -437,15 +451,10 @@ function connectRenderRoom(){
     }
     botsInit();
     setNetStatus(`接続中: 部屋「${net.baseRoomId}」 [条件: ${cfg.win}%/HP${cfg.hp}/銃${cfg.dmg}/ブロック${cfg.blocks}] (${net.members.length}人 / あなたは${net.isHost?'ホスト':'ゲスト'})`);
-    if(net.isHost&&faces.length){
-     sendNet({
-      type:'WORLD_SNAPSHOT',
-      rules:{win:cfg.win,hp:cfg.hp,dmg:cfg.dmg,blocks:cfg.blocks},
-      win:cfg.win,
-      owners:faces.map(f=>f.o),
-      blocks:blocks.map(b=>({id:b.id,x:b.pos.x,y:b.pos.y,z:b.pos.z,hp:b.hp,max:b.max})),
-      bots:bots.map(b=>({team:b.team,x:b.pos.x,y:b.pos.y,z:b.pos.z,dx:b.dir.x,dy:b.dir.y,dz:b.dir.z,hp:b.hp,max:b.max,hit:b.hit||0}))
-     });
+    if(net.isHost){
+     sendWorldSnapshot();
+    }else{
+     sendNet({type:'REQUEST_SNAPSHOT'});
     }
    }else if(msg.type==='WORLD_SNAPSHOT'&&!net.isHost){
     if(msg.rules)applyRoomRules(msg.rules,true);
@@ -516,8 +525,27 @@ function connectRenderRoom(){
     paint(z,3.2,msg.team,false);
     if(p.pos.dist(z)<18)SFX.bombBoom();
     if(msg.team!==p.team&&p.pos.dist(z)<3.5)hurt(10,'bomb');
+   }else if(msg.type==='REQUEST_SNAPSHOT'){
+    if(net.isHost)sendWorldSnapshot();
+   }else if(msg.type==='BLOCKS_SYNC'&&!net.isHost&&Array.isArray(msg.blocks)){
+    const next=[];
+    for(const sb of msg.blocks){
+     const cur=blocks.find(b=>b.id===sb.id);
+     next.push({
+      id:sb.id,
+      pos:new V(sb.x,sb.y,sb.z),
+      hp:cur?Math.min(cur.hp,sb.hp):sb.hp,
+      max:sb.max||65
+     });
+    }
+    blocks=next;
    }else if(msg.type==='BLOCK_SPAWN'){
-    blocks.push({id:msg.id,pos:new V(msg.x,msg.y,msg.z),hp:msg.hp||65,max:msg.max||65});
+    if(!blocks.some(b=>b.id===msg.id)){
+     blocks.push({id:msg.id,pos:new V(msg.x,msg.y,msg.z),hp:msg.hp||65,max:msg.max||65});
+    }
+   }else if(msg.type==='BLOCK_DAMAGE'){
+    const blk=blocks.find(b=>b.id===msg.id);
+    if(blk)blk.hp=Math.min(blk.hp,msg.hp);
    }else if(msg.type==='BLOCK_BREAK'){
     const idx=blocks.findIndex(b=>b.id===msg.id);
     if(idx!==-1)blocks.splice(idx,1);
@@ -675,6 +703,10 @@ document.getElementById('startBtn').onclick=()=>{
   for(let i=0;i<cfg.blocks;i++)spawn(false);
  }
  botsInit();
+ if(net.connected){
+  if(net.isHost)sendWorldSnapshot();
+  else sendNet({type:'REQUEST_SNAPSHOT'});
+ }
  setNetStatus(net.connected?`接続中: 部屋「${net.baseRoomId}」 [条件: ${cfg.win}%/HP${cfg.hp}/銃${cfg.dmg}/ブロック${cfg.blocks}] (${net.members.length}人)`:'ローカルプレイ中');
  playing=true;
  if(SFX.bgmOn)SFX.startBgm();
@@ -740,6 +772,11 @@ function update(dt){
    mw.style.display='block';
    SFX.mineTick();
    target.hp-=42*p.mineMul*dt;
+   target._netCd=(target._netCd||0)-dt;
+   if(target.hp>0&&target._netCd<=0){
+    target._netCd=.15;
+    sendNet({type:'BLOCK_DAMAGE',id:target.id,hp:target.hp});
+   }
    let pc=Math.max(0,Math.round((1-target.hp/target.max)*100));
    document.getElementById('mineText').textContent='採掘中 '+pc+'%';
    document.getElementById('mineBar').style.width=pc+'%';
@@ -763,7 +800,23 @@ function update(dt){
    }
    if(h.age>15)heals.splice(i,1);
   }
-  if((!net.enabled||net.isHost)&&blocks.length<cfg.blocks&&Math.random()<dt*.55)spawn(true);
+  if(!net.enabled||net.isHost){
+   while(blocks.length<cfg.blocks&&Math.random()<dt*2.5)spawn(true);
+   net.blockSyncTimer+=dt;
+   if(net.enabled&&net.connected&&net.blockSyncTimer>=1.0){
+    net.blockSyncTimer=0;
+    sendNet({
+     type:'BLOCKS_SYNC',
+     blocks:blocks.map(b=>({id:b.id,x:b.pos.x,y:b.pos.y,z:b.pos.z,hp:b.hp,max:b.max}))
+    });
+   }
+  }else if(net.enabled&&net.connected&&cfg.blocks>0&&blocks.length===0){
+   net.blockSyncTimer+=dt;
+   if(net.blockSyncTimer>=0.5){
+    net.blockSyncTimer=0;
+    sendNet({type:'REQUEST_SNAPSHOT'});
+   }
+  }
 
   const aimBasis=basis();aimTarget=null;let aimBest=999;let aimIsRemote=false;
   for(const enemy of bots){if(enemy.team===p.team||enemy.hp<=0)continue;const toEnemy=enemy.pos.c().sub(p.pos),dist=toEnemy.len(),dot=toEnemy.c().norm().dot(aimBasis.dir);if(dist<=14&&dot>.992&&dist<aimBest){aimTarget=enemy;aimBest=dist;aimIsRemote=false}}
