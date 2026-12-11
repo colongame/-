@@ -36,7 +36,7 @@
 
 <div id="start" class="overlay"><div class="panel"><h1>PAINT WORLD SPHERE</h1><p>V4スマホ対応版＋Renderマルチプレイ＋BGM・効果音付き。オンライン時は同じ条件（勝利%・初期HP・銃ダメ・ブロック数）の部屋に自動マッチング＆ルール同期します。</p>
 <div class="grid">
- <div class="field"><label>モード</label><select id="mode"><option value="solo">ソロ（1人練習）</option><option value="team" selected>4色チーム戦（CPU対戦）</option><option value="online">オンライン部屋（条件一致マッチング）</option></select></div>
+ <div class="field"><label>モード</label><select id="mode"><option value="solo">ソロ（1人練習）</option><option value="team">4色チーム戦（CPU対戦）</option><option value="online" selected>オンライン部屋（条件一致マッチング）</option></select></div>
  <div class="field"><label>自分の色</label><select id="startTeam"><option value="1">シアン</option><option value="2">レッド</option><option value="3">イエロー</option><option value="4">パープル</option></select></div>
  <div class="field"><label>勝利条件%</label><input id="win" type="number" min="15" max="95" value="50"></div>
  <div class="field"><label>初期HP</label><input id="hp0" type="number" min="20" max="500" value="100"></div>
@@ -56,7 +56,7 @@
  </div>
  <div class="grid">
   <div class="field"><label>部屋ID（合言葉・同じID＆同じ条件で同室）</label><input id="roomCode" maxlength="16" value="SPHERE1" placeholder="例: SPHERE1"></div>
-  <div class="field"><label>Render WebSocket URL</label><input id="wsUrl" value="" placeholder="wss://あなたのアプリ名.onrender.com"></div>
+  <div class="field"><label>Render WebSocket URL</label><input id="wsUrl" value="wss://886mxlpvcc.onrender.com" placeholder="wss://あなたのアプリ名.onrender.com"></div>
  </div>
  <div style="margin-top:8px;">
   <label style="display:flex;align-items:center;gap:6px;cursor:pointer;font-size:12px;color:#cbd5e1;">
@@ -265,7 +265,7 @@ document.getElementById('mMute').addEventListener('pointerdown',e=>{SFX.toggleAl
 class V{constructor(x=0,y=0,z=0){this.x=x;this.y=y;this.z=z}c(){return new V(this.x,this.y,this.z)}add(v){this.x+=v.x;this.y+=v.y;this.z+=v.z;return this}sub(v){this.x-=v.x;this.y-=v.y;this.z-=v.z;return this}mul(s){this.x*=s;this.y*=s;this.z*=s;return this}dot(v){return this.x*v.x+this.y*v.y+this.z*v.z}cross(v){return new V(this.y*v.z-this.z*v.y,this.z*v.x-this.x*v.z,this.x*v.y-this.y*v.x)}len(){return Math.hypot(this.x,this.y,this.z)}norm(){return this.mul(1/(this.len()||1))}dist(v){return Math.hypot(this.x-v.x,this.y-v.y,this.z-v.z)}}
 const C=document.getElementById('game'),X=C.getContext('2d'),R=10.6,T=[null,{n:'シアン',c:'#00ffff',r:[0,215,245]},{n:'レッド',c:'#ef4444',r:[239,68,68]},{n:'イエロー',c:'#eab308',r:[234,179,8]},{n:'パープル',c:'#a855f7',r:[168,85,247]}];
 let W,H,last=performance.now(),playing=false,over=false,faces=[],blocks=[],bullets=[],poisons=[],heals=[],bots=[],keys={},mining=false,downAt=0,nextBlockId=1;
-const cfg={mode:'team',win:50,hp:100,dmg:10,blocks:34,invert:false,name:'プレイヤー'};
+const cfg={mode:'online',win:50,hp:100,dmg:10,blocks:34,invert:false,name:'プレイヤー'};
 let poisonTick=0,bombFx=[],aimTick=0,aimTarget=null;
 const p={team:1,pos:new V(0,R+.55,0),rv:0,yaw:0,pitch:-.25,hp:100,max:100,k:0,d:0,dead:0,lv:0,mined:0,resist:0,mineMul:1,gun:0,bomb:0,poison:0,on:true};
 
@@ -336,8 +336,9 @@ const net={
  roomRules:null,
  isHost:true,
  members:[], // [{clientId,name,teamId}]
- remotes:{}, // clientId -> {clientId,name,teamId,pos,hp,max,dead,hit}
- syncTimer:0
+ remotes:{}, // clientId -> {clientId,name,teamId,pos,targetPos,hp,max,dead,hit}
+ syncTimer:0,
+ botSyncTimer:0
 };
 
 function setNetStatus(msg){
@@ -442,7 +443,8 @@ function connectRenderRoom(){
       rules:{win:cfg.win,hp:cfg.hp,dmg:cfg.dmg,blocks:cfg.blocks},
       win:cfg.win,
       owners:faces.map(f=>f.o),
-      blocks:blocks.map(b=>({id:b.id,x:b.pos.x,y:b.pos.y,z:b.pos.z,hp:b.hp,max:b.max}))
+      blocks:blocks.map(b=>({id:b.id,x:b.pos.x,y:b.pos.y,z:b.pos.z,hp:b.hp,max:b.max})),
+      bots:bots.map(b=>({team:b.team,x:b.pos.x,y:b.pos.y,z:b.pos.z,dx:b.dir.x,dy:b.dir.y,dz:b.dir.z,hp:b.hp,max:b.max,hit:b.hit||0}))
      });
     }
    }else if(msg.type==='WORLD_SNAPSHOT'&&!net.isHost){
@@ -454,14 +456,50 @@ function connectRenderRoom(){
     if(Array.isArray(msg.blocks)){
      blocks=msg.blocks.map(b=>({id:b.id,pos:new V(b.x,b.y,b.z),hp:b.hp,max:b.max}));
     }
+    if(Array.isArray(msg.bots)){
+     bots=msg.bots.map(sb=>{
+      const pos=new V(sb.x,sb.y,sb.z);
+      return {team:sb.team,pos:pos.c(),targetPos:pos.c(),dir:new V(sb.dx||0,sb.dy||0,sb.dz||0).norm(),hp:sb.hp,max:sb.max||cfg.hp,hit:sb.hit||0,cd:1+Math.random(),pd:2};
+     });
+    }
+   }else if(msg.type==='BOTS_STATE'&&Array.isArray(msg.bots)){
+    // ホストから同期されたCPU状態を反映（ゲスト側もCPUの座標・HP・向きを一致させる）
+    const synced=[];
+    for(const sb of msg.bots){
+     const existing=bots.find(b=>b.team===sb.team);
+     if(existing){
+      existing.targetPos=new V(sb.x,sb.y,sb.z);
+      existing.dir=new V(sb.dx||0,sb.dy||0,sb.dz||0).norm();
+      existing.hp=sb.hp;
+      existing.max=sb.max||cfg.hp;
+      existing.hit=Math.max(existing.hit||0,sb.hit||0);
+      synced.push(existing);
+     }else{
+      const pos=new V(sb.x,sb.y,sb.z);
+      synced.push({
+       team:sb.team,
+       pos:pos.c(),
+       targetPos:pos.c(),
+       dir:new V(sb.dx||0,sb.dy||0,sb.dz||0).norm(),
+       hp:sb.hp,
+       max:sb.max||cfg.hp,
+       hit:sb.hit||0,
+       cd:1+Math.random(),
+       pd:2
+      });
+     }
+    }
+    bots=synced;
    }else if(msg.type==='PLAYER_STATE'){
     let rm=net.remotes[msg.senderId];
     if(!rm){
-     rm=net.remotes[msg.senderId]={clientId:msg.senderId,name:msg.name||'人間',teamId:msg.teamId||2,pos:new V(msg.x,msg.y,msg.z),hp:msg.hp,max:msg.max,dead:0,hit:0};
+     const startPos=new V(msg.x,msg.y,msg.z);
+     rm=net.remotes[msg.senderId]={clientId:msg.senderId,name:msg.name||'人間',teamId:msg.teamId||2,pos:startPos.c(),targetPos:startPos.c(),hp:msg.hp,max:msg.max,dead:0,hit:0};
     }
     rm.name=msg.name||'人間';
     rm.teamId=msg.teamId;
-    rm.pos.x=msg.x;rm.pos.y=msg.y;rm.pos.z=msg.z;
+    rm.targetPos=rm.targetPos||new V();
+    rm.targetPos.x=msg.x;rm.targetPos.y=msg.y;rm.targetPos.z=msg.z;
     rm.hp=msg.hp;rm.max=msg.max;rm.dead=msg.dead||0;
    }else if(msg.type==='PAINT_PATCH'&&Array.isArray(msg.idx)){
     for(const i of msg.idx)if(faces[i])faces[i].o=msg.team;
@@ -512,7 +550,7 @@ document.getElementById('disconnectBtn').onclick=()=>{
  setNetStatus('切断しました（オフラインモード）');
 };
 
-function size(){W=C.width=innerWidth;H=C.height=innerHeight}addEventListener('resize',size);size();
+function size(){const dpr=Math.min(2,window.devicePixelRatio||1);W=innerWidth;H=innerHeight;C.width=Math.round(W*dpr);C.height=Math.round(H*dpr);X.setTransform(dpr,0,0,dpr,0,0)}addEventListener('resize',size);size();
 function ico(){const q=(1+Math.sqrt(5))/2;let v=[[-1,q,0],[1,q,0],[-1,-q,0],[1,-q,0],[0,-1,q],[0,1,q],[0,-1,-q],[0,1,-q],[q,0,-1],[q,0,1],[-q,0,-1],[-q,0,1]].map(a=>new V(...a).norm().mul(R));let f=[[0,11,5],[0,5,1],[0,1,7],[0,7,10],[0,10,11],[1,5,9],[5,11,4],[11,10,2],[10,7,6],[7,1,8],[3,9,4],[3,4,2],[3,2,6],[3,6,8],[3,8,9],[4,9,5],[2,4,11],[6,2,10],[8,6,7],[9,8,1]];for(let s=0;s<3;s++){let m={},n=[],mid=(a,b)=>{let k=a<b?a+'_'+b:b+'_'+a;if(m[k]!=null)return m[k];v.push(v[a].c().add(v[b]).mul(.5).norm().mul(R));return m[k]=v.length-1};for(const[a,b,c]of f){let A=mid(a,b),B=mid(b,c),D=mid(c,a);n.push([a,A,D],[b,B,A],[c,D,B],[A,B,D])}f=n}faces=f.map(([a,b,c])=>{let z=v[a].c().add(v[b]).add(v[c]).mul(1/3);return{a:v[a],b:v[b],c:v[c],z,n:z.c().norm(),o:0}})}
 function basis(){let up=p.pos.c().norm(),ref=Math.abs(up.y)<.99?new V(0,1,0):new V(1,0,0),tx=ref.cross(up).norm(),tz=up.cross(tx).norm(),flat=tz.mul(Math.cos(p.yaw)).add(tx.mul(Math.sin(p.yaw))).norm(),right=flat.cross(up).norm(),dir=flat.c().mul(Math.cos(p.pitch)).add(up.c().mul(Math.sin(p.pitch))).norm(),cr=dir.cross(up).norm(),cu=cr.cross(dir).norm(),cp=p.pos.c().sub(flat.c().mul(4.5)).add(up.c().mul(2.3));return{up,flat,right,dir,cr,cu,cp}}
 
@@ -747,8 +785,19 @@ function update(dt){
   }else{lockEl.style.display='none';aimTick=0}
  }
 
+ // 遠隔プレイヤーの座標を滑らかに補間（ぬるぬる表示）
+ const interpAlpha=Math.min(1,dt*18);
+ for(const rm of Object.values(net.remotes)){
+  if(rm.targetPos){
+   rm.pos.x+=(rm.targetPos.x-rm.pos.x)*interpAlpha;
+   rm.pos.y+=(rm.targetPos.y-rm.pos.y)*interpAlpha;
+   rm.pos.z+=(rm.targetPos.z-rm.pos.z)*interpAlpha;
+  }
+ }
+
  net.syncTimer+=dt;
- if(net.enabled&&net.connected&&net.syncTimer>=.05){
+ net.botSyncTimer+=dt;
+ if(net.enabled&&net.connected&&net.syncTimer>=.033){
   net.syncTimer=0;
   sendNet({type:'PLAYER_STATE',name:cfg.name,teamId:p.team,x:p.pos.x,y:p.pos.y,z:p.pos.z,hp:p.hp,max:p.max,dead:p.dead});
  }
@@ -759,7 +808,17 @@ function update(dt){
  const canSimBots=!net.enabled||net.isHost;
  for(const z of bots){
   z.hit=Math.max(0,(z.hit||0)-dt);
-  if(!canSimBots)continue;
+  if(!canSimBots){
+   // ゲスト側はホストから届いたtargetPosへ滑らかに補間＆自分の画面でも床を塗る
+   if(z.targetPos){
+    z.pos.x+=(z.targetPos.x-z.pos.x)*interpAlpha;
+    z.pos.y+=(z.targetPos.y-z.pos.y)*interpAlpha;
+    z.pos.z+=(z.targetPos.z-z.pos.z)*interpAlpha;
+    z.pos.norm().mul(R+.55);
+   }
+   paint(z.pos,1.35,z.team,false);
+   continue;
+  }
   let u=z.pos.c().norm();if(Math.random()<.02)z.dir=rnd();
   let mv=z.dir.c().sub(u.c().mul(z.dir.dot(u))).norm();
   z.pos.add(mv.mul(4.2*dt)).norm().mul(R+.55);
@@ -778,6 +837,13 @@ function update(dt){
    poisons.push({pos:at,team:z.team,color:T[z.team]?.c||'#10b981',hp:30,max:30,radius:1.25,life:8,maxLife:8});
    sendNet({type:'POISON_AREA',x:at.x,y:at.y,z:at.z,team:z.team,life:8});
   }
+ }
+ if(net.enabled&&net.connected&&net.isHost&&net.botSyncTimer>=.08){
+  net.botSyncTimer=0;
+  sendNet({
+   type:'BOTS_STATE',
+   bots:bots.map(b=>({team:b.team,x:b.pos.x,y:b.pos.y,z:b.pos.z,dx:b.dir.x,dy:b.dir.y,dz:b.dir.z,hp:b.hp,max:b.max,hit:b.hit||0}))
+  });
  }
 
  function segmentDist(a,b,c){const ab=b.c().sub(a),ac=c.c().sub(a),den=ab.dot(ab)||1,t=Math.max(0,Math.min(1,ac.dot(ab)/den)),near=a.c().add(ab.mul(t));return near.dist(c)}
@@ -854,7 +920,7 @@ function render(){
  let b=basis(),fov=H*.85,proj=z=>{let r=z.c().sub(b.cp),d=r.dot(b.dir);if(d<=.15)return null;return{x:W/2+r.dot(b.cr)/d*fov,y:H/2-r.dot(b.cu)/d*fov,z:d}};
  let fs=[];for(const q of faces){if(q.n.dot(b.cp.c().sub(q.z))<=0)continue;let a=proj(q.a),c=proj(q.b),d=proj(q.c);if(a&&c&&d)fs.push({a,c,d,z:(a.z+c.z+d.z)/3,q})}
  fs.sort((a,c)=>c.z-a.z);let light=new V(.5,.8,.3).norm();
- for(const z of fs){let rgb=z.q.o?T[z.q.o].r:[60,72,92],s=Math.max(.42,z.q.n.dot(light));X.fillStyle=`rgb(${rgb.map(v=>Math.round(v*s)).join(',')})`;X.strokeStyle='#00ffff18';X.beginPath();X.moveTo(z.a.x,z.a.y);X.lineTo(z.c.x,z.c.y);X.lineTo(z.d.x,z.d.y);X.closePath();X.fill();X.stroke()}
+ X.strokeStyle='#00ffff16';X.lineWidth=1;for(const z of fs){let rgb=z.q.o?T[z.q.o].r:[60,72,92],s=Math.max(.42,z.q.n.dot(light));X.fillStyle=`rgb(${(rgb[0]*s)|0},${(rgb[1]*s)|0},${(rgb[2]*s)|0})`;X.beginPath();X.moveTo(z.a.x,z.a.y);X.lineTo(z.c.x,z.c.y);X.lineTo(z.d.x,z.d.y);X.closePath();X.fill();if(z.z<22)X.stroke()}
  let sp=[];
  blocks.forEach(z=>sp.push({k:'b',p:z.pos}));
  heals.forEach(z=>sp.push({k:'h',p:z.pos,obj:z}));
@@ -887,6 +953,6 @@ function render(){
  }
  for(const e of bombFx){const q=proj(e.pos);if(!q)continue;const k=e.age/e.life;for(let j=0;j<4;j++){const rr=(18+j*16)*k+4;X.beginPath();X.arc(q.x,q.y,rr,0,Math.PI*2);X.strokeStyle=j%2?T[e.team].c:'#fff';X.globalAlpha=1-k;X.lineWidth=5-j;X.stroke()}X.globalAlpha=1}
 }
-function loop(now){let dt=Math.min(.05,(now-last)/1000);last=now;update(dt);render();requestAnimationFrame(loop)}ico();requestAnimationFrame(loop);
+function loop(now){let dt=Math.min(.034,Math.max(.001,(now-last)/1000));last=now;update(dt);render();requestAnimationFrame(loop)}ico();requestAnimationFrame(loop);
 })();
 </script></body></html>
