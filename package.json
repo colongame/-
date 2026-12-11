@@ -1,0 +1,13 @@
+{
+  "name": "paint-world-sphere-server",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Static game hosting and WebSocket relay for Paint World Sphere",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
+  }
+}
